@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pump Watcher</title>
+<meta name="robots" content="noindex">
+<style>
+/* VOICE: control room, calm, numbers first. IDEA: a risk gauge. COLOUR: near-black panels, green/amber/red signals. TYPE: system UI. LAYOUT: one column, phone first. */
+:root{--bg:#0f1115;--card:#171a21;--ink:#e8e8ea;--mute:#8a8f99;--line:#2a2e38;--red:#ff5c5c;--amber:#ffb347;--green:#5cd68b;--blue:#6ab0ff}
+*{box-sizing:border-box;min-width:0}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:900px;margin:0 auto;padding:16px}h1{font-size:26px;margin:4px 0 12px}h1 small{color:var(--mute);font-size:15px;font-weight:500}
+.row{display:flex;gap:8px}input{flex:1;font-size:16px;padding:12px;background:#1b1e25;color:#fff;border:1px solid #333;border-radius:8px}
+button{font-size:16px;padding:12px 18px;border-radius:8px;border:0;background:#e8e8ea;color:#111;font-weight:600;cursor:pointer}
+.card{background:var(--card);border-radius:12px;padding:14px 16px;margin:12px 0}.big{font-size:44px;font-weight:800;line-height:1.1}
+.red{color:var(--red)}.amber{color:var(--amber)}.green{color:var(--green)}.blue{color:var(--blue)}small,.mute{color:var(--mute)}
+table{width:100%;border-collapse:collapse}td{padding:4px 10px 4px 0;vertical-align:top}td:first-child{color:var(--mute);width:45%}
+.bar{display:flex;align-items:center;gap:8px;margin:4px 0}.bar span{width:46%}.track{flex:1;background:var(--line);height:12px;border-radius:6px}.fill{height:12px;border-radius:6px;background:currentColor}
+@media(max-width:600px){.big{font-size:36px}td:first-child{width:50%}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+<main>
+<h1>Pump Watcher <small>read-only, free data, not advice</small></h1>
+<div class=row><input id=m placeholder="paste a pump.fun link or coin address" autofocus><button id=go>Watch</button></div>
+<div class=card><div>Risk score</div><div id=sc class=big>-</div><div id=st class=mute>paste a coin</div></div>
+<div class=card><b>Warnings</b><div id=fl></div></div>
+<div class=card><b>What usually happened next (1 hour)</b> <small>from real past charts, not a promise</small><div id=od class=mute>-</div></div>
+<div class=card><b>Live</b><table id=lv></table></div>
+<div class=card><b>Coin</b><table id=cd></table></div>
+<div class=card><b>On-chain / contract security</b><table id=oc></table></div>
+<small>Works on any device. Data straight from DexScreener, GeckoTerminal, Solana, PumpPortal, RugCheck, GoPlus, Honeypot.is. History odds rebuilt daily.</small>
+</main>
+<script>
+{
+const $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=(x,d=2)=>x==null||isNaN(x)?'-':(+x).toFixed(d), usd=x=>'$'+Math.round(+x||0).toLocaleString();
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+async function J(url,opt){try{const r=await fetch(url,opt);if(!r.ok)return {_err:r.status};return await r.json()}catch(e){return {_err:String(e).slice(0,60)}}}
+const RPCS=['https://api.mainnet-beta.solana.com','https://solana-rpc.publicnode.com'];
+async function rpc(method,params){for(let k=0;k<4;k++){const d=await J(RPCS[k%2],{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});if(d&&'result' in d)return d.result;await sleep(800*(k+1))}throw new Error('rpc '+method)}
+const PUMP_PROGRAMS=new Set(['6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P','pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA']);
+const GNET={solana:'solana',ethereum:'eth',bsc:'bsc',base:'base',arbitrum:'arbitrum',polygon:'polygon_pos',avalanche:'avax',optimism:'optimism',sonic:'sonic',monad:'monad'};
+const GOPLUS={ethereum:1,bsc:56,base:8453,arbitrum:42161,polygon:137,avalanche:43114,optimism:10,sonic:146,linea:59144,blast:81457,monad:143};
+
+let S={}, ws=null, timers=[], ODDS=null;
+J('odds.json').then(d=>{if(!d._err)ODDS=d});
+
+function reset(mint){timers.forEach(clearInterval);timers=[];if(ws){try{ws.close()}catch(e){}ws=null}
+ S={mint,evm:mint.startsWith('0x'),trades:[],dex:null,rug:null,chain:{},gp:null,hp:null,gt:[],odds:null,creator:null}}
+
+function go(){const v=$('m').value.trim();let e=v.match(/0x[0-9a-fA-F]{40}/),k=v.match(/[1-9A-HJ-NP-Za-km-z]{32,44}/);const mint=e?e[0]:(k?k[0]:null);
+ if(!mint){$('st').textContent='No coin address found in that text';return}
+ reset(mint);render();slow();timers.push(setInterval(slow,60000));timers.push(setInterval(fast,10000));fast();odds();timers.push(setInterval(odds,60000));
+ if(!S.evm)live();if(!S.evm)chainCheck()}
+$('go').onclick=go;$('m').onkeydown=e=>{if(e.key==='Enter')go()};
+
+// ---------- data ----------
+function mainPair(){const ps=((S.dex||{}).pairs||[]).filter(p=>(p.baseToken||{}).address?.toLowerCase()===S.mint.toLowerCase());ps.sort((a,b)=>((b.liquidity||{}).usd||0)-((a.liquidity||{}).usd||0));return ps[0]}
+async function fast(){const m=S.mint;const d=await J('https://api.dexscreener.com/latest/dex/tokens/'+m);if(S.mint!==m)return;if(!d._err)S.dex=d;render()}
+async function slow(){const m=S.mint;
+ if(!S.evm){const r=await J(`https://api.rugcheck.xyz/v1/tokens/${m}/report`);if(S.mint===m&&!r._err){S.rug=r;S.creator=S.creator||r.creator}}
+ else{const p=mainPair();if(!p)return;const ch=p.chainId;
+  if(GOPLUS[ch]){const g=await J(`https://api.gopluslabs.io/api/v1/token_security/${GOPLUS[ch]}?contract_addresses=${m}`);if(S.mint===m)S.gp=(g.result||{})[m.toLowerCase()]||null}
+  if(['ethereum','bsc','base'].includes(ch)){const h=await J('https://api.honeypot.is/v2/IsHoneypot?address='+m);if(S.mint===m&&!h._err)S.hp=h}
+  if(GNET[ch]){const t=await J(`https://api.geckoterminal.com/api/v2/networks/${GNET[ch]}/pools/${p.pairAddress}/trades`);if(S.mint===m&&!t._err)S.gt=(t.data||[]).map(x=>({buy:x.attributes.kind==='buy',usd:+x.attributes.volume_in_usd||0,who:(x.attributes.tx_from_address||'').toLowerCase()}))}}
+ render()}
+function live(){const m=S.mint;try{ws=new WebSocket('wss://pumpportal.fun/api/data')}catch(e){return}
+ ws.onopen=()=>ws.send(JSON.stringify({method:'subscribeTokenTrade',keys:[m]}));
+ ws.onmessage=ev=>{let x;try{x=JSON.parse(ev.data)}catch(e){return}if(x.mint!==m||!['buy','sell'].includes(x.txType))return;
+  const vs=+x.vSolInBondingCurve||0,vt=+x.vTokensInBondingCurve||0;S.trades.push({ts:Date.now()/1000,buy:x.txType==='buy',sol:+x.solAmount||0,who:x.traderPublicKey,px:vt?vs/vt:null,vsol:vs,mcap:+x.marketCapSol||0});if(S.trades.length>5000)S.trades.shift();render()};
+ ws.onclose=()=>{if(S.mint===m)setTimeout(()=>{if(S.mint===m)live()},3000)}}
+
+async function funder(w){try{const sig=await rpc('getSignaturesForAddress',[w,{limit:1000}]);if(!sig.length)return {};const o=sig[sig.length-1];const r={age_h:o.blockTime?(Date.now()/1000-o.blockTime)/3600:null,busy:sig.length>=1000};
+ if(!r.busy){const tx=await rpc('getTransaction',[o.signature,{encoding:'jsonParsed',maxSupportedTransactionVersion:0}]);const keys=tx.transaction.message.accountKeys.map(k=>k.pubkey||k);const pre=tx.meta.preBalances,post=tx.meta.postBalances;let best=[0,null];keys.forEach((k,i)=>{const dr=pre[i]-post[i];if(k!==w&&dr>best[0])best=[dr,k]});r.funder=best[1];r.first_signer=keys[0]}return r}catch(e){return {}}}
+async function chainCheck(){const m=S.mint,C={};try{
+ const mi=(await rpc('getAccountInfo',[m,{encoding:'jsonParsed'}])).value.data.parsed.info;C.mintAuth=mi.mintAuthority;C.freezeAuth=mi.freezeAuthority;const supply=mi.supply/10**mi.decimals;
+ if(!S.creator){const f=await funder(m);S.creator=f.first_signer||null}
+ const accs=(await rpc('getTokenLargestAccounts',[m])).value.slice(0,20);const own=(await rpc('getMultipleAccounts',[accs.map(a=>a.address),{encoding:'jsonParsed'}])).value;
+ let hs=accs.map((a,i)=>({owner:own[i]?.data?.parsed?.info?.owner,pct:(+a.uiAmount||0)/supply*100}));
+ for(const h of hs.slice(0,3)){try{const v=(await rpc('getAccountInfo',[h.owner,{encoding:'base64',dataSlice:{offset:0,length:0}}])).value;h.pool=v&&PUMP_PROGRAMS.has(v.owner)}catch(e){}}
+ const wl=hs.filter(h=>!h.pool&&h.owner!==S.creator);C.top10=wl.slice(0,10).reduce((a,h)=>a+h.pct,0);C.biggest=wl[0]?.pct||0;
+ if(S.creator){const v=(await rpc('getTokenAccountsByOwner',[S.creator,{mint:m},{encoding:'jsonParsed'}])).value;C.devPct=v.reduce((a,x)=>a+(+x.account.data.parsed.info.tokenAmount.uiAmount||0),0)/supply*100;C.devSol=(await rpc('getBalance',[S.creator])).value/1e9}
+ C.ok=true;if(S.mint===m){S.chain=C;render()}
+ const fund={};if(S.creator)fund[S.creator]=await funder(S.creator);for(const h of wl.slice(0,10))fund[h.owner]=await funder(h.owner);
+ const cnt={};Object.values(fund).forEach(f=>{if(f.funder)cnt[f.funder]=(cnt[f.funder]||0)+1});
+ C.clustered=Object.values(cnt).filter(n=>n>=2).reduce((a,n)=>a+n,0);C.byDev=Object.entries(fund).filter(([w,f])=>w!==S.creator&&f.funder&&f.funder===S.creator).length;
+ C.fresh=wl.slice(0,10).filter(h=>(fund[h.owner]?.age_h??999)<24).length;C.devAge=fund[S.creator]?.age_h;C.traced=true}catch(e){C.error=String(e).slice(0,80)}
+ if(S.mint===m){S.chain=Object.assign(S.chain,C);render()}}
+
+// ---------- history odds (same buckets as the PC builder) ----------
+const b=(x,e)=>{for(let i=0;i<e.length;i++)if(x<e[i])return i;return e.length};
+async function odds(){const m=S.mint;let net,pool;const p=mainPair();if(p&&GNET[p.chainId]){net=GNET[p.chainId];pool=p.pairAddress}
+ if(!pool){S.odds={error:'chart not found yet'};return render()}
+ const d=await J(`https://api.geckoterminal.com/api/v2/networks/${net}/pools/${pool}/ohlcv/minute?aggregate=5&limit=40&currency=usd`);
+ const rows=((((d.data||{}).attributes)||{}).ohlcv_list||[]).sort((a,b)=>a[0]-b[0]);if(rows.length<13){S.odds={error:`only ${rows.length} candles yet (needs 1 h of trading)`};return render()}
+ const c=rows.map(r=>r[4]),v=rows.map(r=>r[5]),i=c.length-1;const ch15=(c[i]/c[i-3]-1)*100,ch60=(c[i]/c[i-12]-1)*100,vh=v.slice(i-11,i+1).reduce((a,x)=>a+x,0)/4||1e-9,vr=v.slice(i-2,i+1).reduce((a,x)=>a+x,0)/vh;
+ const age=p.pairCreatedAt?(Date.now()-p.pairCreatedAt)/3.6e6:(rows[i][0]-rows[0][0])/3600;const f={ch15,ch60,vr,age};
+ if(!ODDS){S.odds={f,error:'history odds not uploaded yet (first build runs on the laptop)'};return render()}
+ const E=ODDS.edges,k15=b(ch15,E.E15),k60=b(ch60,E.E60),kv=b(vr,E.EVR),ka=b(age,E.EAGE);
+ const keys=[[`f|${k15}|${k60}|${kv}|${ka}`,'same 15 min move, 1 h move, volume and age'],[`m|${k15}|${k60}|${kv}`,'same 15 min move, 1 h move and volume'],[`c|${k15}|${k60}`,'same 15 min and 1 h move'],[`x|${k60}`,'same 1 h move']];
+ for(const [k,l] of keys){const s=ODDS.odds[k];if(s&&s.n>=150){if(S.mint===m)S.odds=Object.assign({f,match:l},s);return render()}}
+ S.odds={f,error:'not enough similar past situations'};render()}
+
+// ---------- scoring ----------
+function stats(){const now=Date.now()/1000,tr=S.trades;const w=s=>tr.filter(t=>now-t.ts<=s);const sum=(a,f)=>a.filter(f).reduce((x,t)=>x+t.sol,0);
+ const w1=w(60),w5=w(300);const px=tr.length?tr[tr.length-1].px:null;const ago=s=>{const o=tr.filter(t=>now-t.ts>=s);return o.length?o[o.length-1].px:(tr[0]||{}).px};
+ const ch=s=>px&&ago(s)?(px/ago(s)-1)*100:0;const vs=tr.length?tr[tr.length-1].vsol:0;
+ return {n:tr.length,ch1:ch(60),ch5:ch(300),ch30:ch(1800),b1:sum(w1,t=>t.buy),s1:sum(w1,t=>!t.buy),b5:sum(w5,t=>t.buy),s5:sum(w5,t=>!t.buy),
+  buyers:new Set(w5.filter(t=>t.buy).map(t=>t.who)).size,sellers:new Set(w5.filter(t=>!t.buy).map(t=>t.who)).size,mcap:tr.length?tr[tr.length-1].mcap:null,
+  curve:vs?Math.max(0,Math.min(100,(vs-30)/85*100)):null,devB:sum(tr,t=>t.who===S.creator&&t.buy),devS:sum(tr,t=>t.who===S.creator&&!t.buy),
+  big:w5.filter(t=>!t.buy).map(t=>t.sol).sort((a,b)=>b-a).slice(0,3)}}
+function score(){const F=[];let sc=0;const add=(p,l,t)=>{sc+=p;F.push([l,t])};const p=mainPair()||{};const tx=p.txns||{},pc=p.priceChange||{};
+ if(S.evm){const g=S.gp||{},hp=S.hp||{},hr=hp.honeypotResult||{},sim=hp.simulationResult||{};const one=k=>String(g[k])==='1';
+  if(!p.chainId)return [0,[['amber','Not found on DexScreener yet (no pool or too new)']]];
+  if(one('is_honeypot')||hr.isHoneypot)add(100,'red','HONEYPOT: you can buy but NOT sell'+(hr.honeypotReason?' ('+hr.honeypotReason+')':''));
+  const st=Math.max((+g.sell_tax||0)*100,+sim.sellTax||0),bt=Math.max((+g.buy_tax||0)*100,+sim.buyTax||0);
+  if(st>=10)add(30,'red',`Sell tax ${st.toFixed(0)}%`);else if(st>=3)add(8,'amber',`Sell tax ${st.toFixed(0)}%`);if(bt>=10)add(15,'red',`Buy tax ${bt.toFixed(0)}%`);
+  if(one('cannot_sell_all'))add(25,'red','You cannot sell all your coins');if(one('is_mintable'))add(20,'red','Owner can create more coins (normal for bridged/official tokens)');
+  if(one('owner_change_balance'))add(40,'red','Owner can change wallet balances');if(one('hidden_owner')||one('can_take_back_ownership'))add(25,'red','Hidden owner / owner can take control back');
+  if(one('transfer_pausable'))add(15,'red','Owner can pause trading');if(one('is_blacklisted'))add(15,'red','Owner can blacklist wallets');if(one('slippage_modifiable'))add(20,'red','Owner can raise the tax any time');
+  if(S.gp&&!one('is_open_source'))add(15,'red','Contract code is hidden (not verified)');
+  const hold=(g.holders||[]).filter(h=>!h.is_contract&&!h.is_locked).slice(0,10).reduce((a,h)=>a+(+h.percent||0),0)*100;if(hold>35)add(15,'red',`Top 10 wallets own ${hold.toFixed(0)}%`);else if(hold>20)add(6,'amber',`Top 10 wallets own ${hold.toFixed(0)}%`);
+  if((+g.creator_percent||0)*100>5)add(15,'red',`Creator still holds ${((+g.creator_percent)*100).toFixed(1)}%`);
+  const lock=(g.lp_holders||[]).filter(h=>String(h.is_locked)==='1').reduce((a,h)=>a+(+h.percent||0),0)*100;if(S.gp&&lock<50)add(8,'amber',`Only ${lock.toFixed(0)}% of the pool shows as locked (can be a false alarm on newer pool types)`);
+  const cr=(g.creator_address||'').toLowerCase();if(cr&&S.gt.some(t=>t.who===cr&&!t.buy))add(25,'red','CREATOR SELLING (latest trades)');
+  const big=Math.max(0,...S.gt.filter(t=>!t.buy).map(t=>t.usd));if(big>Math.max(2000,0.03*((p.liquidity||{}).usd||0)))add(10,'amber',`Whale sell ${usd(big)}`);}
+ else{const R=S.rug||{},C=S.chain||{},L=stats();
+  const ma=C.ok?C.mintAuth:(R.token||{}).mintAuthority,fa=C.ok?C.freezeAuth:(R.token||{}).freezeAuthority;if(ma)add(30,'red','Mint authority on - dev can print more coins');if(fa)add(30,'red','Freeze authority on - your coins can be frozen');
+  const top=C.ok?C.top10:((R.topHolders||[]).filter(h=>(h.pct||0)<50).slice(0,10).reduce((a,h)=>a+(h.pct||0),0));if(top>35)add(20,'red',`Top 10 wallets own ${top.toFixed(0)}%`);else if(top>20)add(8,'amber',`Top 10 wallets own ${top.toFixed(0)}%`);
+  if(C.clustered>=3)add(20,'red',`ON-CHAIN: ${C.clustered} top wallets funded by the same source - one person, many wallets`);if(C.byDev>=1)add(20,'red',`ON-CHAIN: dev funded ${C.byDev} top holders - hidden dev supply`);
+  if(C.fresh>=5)add(10,'amber',`ON-CHAIN: ${C.fresh} of the top 10 wallets are under 1 day old`);if(C.devAge!=null&&C.devAge<24)add(8,'amber',`ON-CHAIN: dev wallet only ${C.devAge.toFixed(0)} h old`);
+  if(C.biggest>10)add(10,'amber',`ON-CHAIN: one wallet holds ${C.biggest.toFixed(1)}%`);
+  (R.risks||[]).filter(r=>r.level==='danger').slice(0,5).forEach(r=>F.push(['red','RugCheck: '+r.name]));
+  if(L.devS>0)add(25,'red',`DEV SELLING: ${L.devS.toFixed(2)} SOL sold (live)`);
+  if(L.ch5>60&&L.b5>3*Math.max(L.s5,0.1))add(10,'amber',`Vertical pump +${L.ch5.toFixed(0)}% in 5 min - late entry risk`);
+  if(L.ch30>40&&L.s1>2*Math.max(L.b1,0.1))add(20,'red','DUMP STARTING: sellers 2x buyers after a pump');if(L.big[0]>3)add(10,'amber',`Whale sell ${L.big[0].toFixed(1)} SOL`);
+  if(L.curve>85)F.push(['blue',`Bonding curve ${L.curve.toFixed(0)}% - close to graduating`]);}
+ if(p.chainId&&!((p.info||{}).socials||[]).length&&!((p.info||{}).websites||[]).length)add(5,'amber','No socials listed');
+ if((p.boosts||{}).active)F.push(['amber',`Paid DexScreener boosts active (${p.boosts.active}) - paid hype`]);
+ if(!S.evm&&!S.trades.length&&(tx.m5||{}).sells>2*Math.max((tx.m5||{}).buys||0,1)&&(pc.h1||0)>30)add(20,'red','DUMP STARTING: sellers 2x buyers after a pump');
+ const o=S.odds||{};if(o.n){if(o.crash30>=.35)F.push(['red',`History: in ${o.n.toLocaleString()} similar situations, ${(o.crash30*100).toFixed(0)}% fell 30%+ within 1 h`]);if(o.pump30>=.35)F.push(['blue',`History: in ${o.n.toLocaleString()} similar situations, ${(o.pump30*100).toFixed(0)}% rose 30%+ within 1 h`])}
+ return [Math.min(sc,100),F]}
+
+// ---------- render ----------
+const rows=r=>r.map(([a,b])=>`<tr><td>${esc(a)}</td><td>${b}</td></tr>`).join('');
+const bar=(l,p,c)=>`<div class=bar><span>${l}</span><div class=track><div class="fill ${c}" style="width:${Math.round(p*100)}%"></div></div><b class=${c}>${Math.round(p*100)}%</b></div>`;
+function render(){if(!S.mint)return;const [sc,F]=score();const p=mainPair()||{};
+ $('sc').textContent=sc+'/100';$('sc').className='big '+(sc>=50?'red':sc>=25?'amber':'green');
+ $('st').innerHTML=esc((p.baseToken||{}).symbol||'')+' &middot; '+(S.evm?esc(p.chainId||'looking up chain...')+' (updates every 10 s)':(S.trades.length?'live trades':'waiting for the next trade'))+'<br><small>'+esc(S.mint)+'</small>';
+ $('fl').innerHTML=F.length?F.map(([c,t])=>`<div class=${c}>&#9679; ${esc(t)}</div>`).join(''):'<div class=green>no warnings yet</div>';
+ const o=S.odds||{},f=o.f;$('od').innerHTML=!o.n?esc(o.error||'loading...'):
+  `<small>Now: 15 min ${fmt(f.ch15,1)}%, 1 h ${fmt(f.ch60,1)}%, volume ${fmt(f.vr,1)}x, age ${fmt(f.age,1)} h. Matched ${o.n.toLocaleString()} past moments (${esc(o.match)}) from ${ODDS.coins} coins.</small>`+
+  bar('Ended 1 h later &gt;10% higher',o.up10,'green')+bar('Ended 1 h later &gt;10% lower',o.down10,'red')+bar('Touched +30% (pump)',o.pump30,'blue')+bar('Touched &minus;30% (crash)',o.crash30,'red')+
+  `<div>Typical result after 1 h: <b class=${o.median>=0?'green':'red'}>${fmt(o.median*100,1)}%</b> <small>(all coins: up ${Math.round(ODDS.base.up10*100)}% / down ${Math.round(ODDS.base.down10*100)}%)</small></div>`+(o.stable?'<small class=green>Consistent in both halves of the data</small>':'<small class=amber>Not consistent across the data - treat as weak</small>');
+ const tx=p.txns||{},pc=p.priceChange||{},vo=p.volume||{};const L=S.evm?null:stats();
+ $('lv').innerHTML=rows(L&&L.n?[['Price change',`1m ${fmt(L.ch1,1)}% &nbsp; 5m ${fmt(L.ch5,1)}% &nbsp; 30m ${fmt(L.ch30,1)}%`],['Buy / sell SOL (1m)',`${fmt(L.b1)} / ${fmt(L.s1)}`],['Buy / sell SOL (5m)',`${fmt(L.b5)} / ${fmt(L.s5)}`],['Buyers / sellers (5m)',`${L.buyers} / ${L.sellers}`],['Market cap',fmt(L.mcap,1)+' SOL'],['Bonding curve',fmt(L.curve,0)+'%'],['Dev bought / sold (seen)',`${fmt(L.devB)} / ${fmt(L.devS)} SOL`],['Biggest sells (5m)',L.big.map(x=>fmt(x)).join(', ')+' SOL']]:
+  [['Price change',`5m ${pc.m5??'-'}% &nbsp; 1h ${pc.h1??'-'}% &nbsp; 6h ${pc.h6??'-'}% &nbsp; 24h ${pc.h24??'-'}%`],['Buys / sells (5m)',`${(tx.m5||{}).buys??'-'} / ${(tx.m5||{}).sells??'-'}`],['Buys / sells (1h)',`${(tx.h1||{}).buys??'-'} / ${(tx.h1||{}).sells??'-'}`],['Volume 5m / 1h',`${usd(vo.m5)} / ${usd(vo.h1)}`],['Price',p.priceUsd?'$'+esc(p.priceUsd):'-'],
+   ['Biggest sells (latest)',S.gt.filter(t=>!t.buy).map(t=>t.usd).sort((a,b)=>b-a).slice(0,3).map(usd).join(', ')||'-']]);
+ $('cd').innerHTML=rows([['Name',esc(((p.baseToken||{}).name||'?')+' ('+((p.baseToken||{}).symbol||'?')+')')],['Chain / where it trades',esc((p.chainId||'?')+' / '+(p.dexId||'?'))],['Pool age',p.pairCreatedAt?fmt((Date.now()-p.pairCreatedAt)/6e4,0)+' min':'-'],
+  ['Market cap / liquidity',`${usd(p.marketCap||p.fdv)} / ${usd((p.liquidity||{}).usd)}`],['Socials',esc([...((p.info||{}).socials||[]).map(s=>s.type),...(((p.info||{}).websites||[]).length?['website']:[])].join(', ')||'none')],
+  ...(S.evm?[]:[['RugCheck score (0 good - 100 bad)',esc((S.rug||{}).score_normalised??'-')],['Dev wallet',esc((S.creator||'-').slice(0,12))+'...']])]);
+ const yn=x=>x?'<span class=red>ON (bad)</span>':'<span class=green>off (good)</span>';
+ if(S.evm){const g=S.gp||{},hp=S.hp||{},one=k=>String(g[k])==='1';$('oc').innerHTML=!S.gp&&!S.hp?rows([['Status','checking contract security...']]):rows([
+  ['Honeypot test',(one('is_honeypot')||(hp.honeypotResult||{}).isHoneypot)?'<span class=red>CAN\'T SELL</span>':'<span class=green>sell works</span>'],['Buy / sell tax',`${fmt((+g.buy_tax||0)*100,1)}% / ${fmt((+g.sell_tax||0)*100,1)}%`],
+  ['Owner can mint / pause / blacklist',`${yn(one('is_mintable'))} / ${yn(one('transfer_pausable'))} / ${yn(one('is_blacklisted'))}`],['Owner can change tax / balances',`${yn(one('slippage_modifiable'))} / ${yn(one('owner_change_balance'))}`],
+  ['Code verified',one('is_open_source')?'<span class=green>yes</span>':'<span class=red>no</span>'],['Holders',esc(g.holder_count??'-')],['Creator holds',fmt((+g.creator_percent||0)*100)+'%']])}
+ else{const C=S.chain||{};$('oc').innerHTML=!C.ok?rows([['Status',esc(C.error||'reading the blockchain...')]]):rows([['Mint / freeze authority',`${yn(C.mintAuth)} / ${yn(C.freezeAuth)}`],['Top 10 wallets (no pools, no dev)',fmt(C.top10,1)+'%'],['Biggest single wallet',fmt(C.biggest,1)+'%'],
+  ['Dev still holds',`${fmt(C.devPct)}% &middot; ${fmt(C.devSol)} SOL`],['Dev wallet age',C.devAge!=null?fmt(C.devAge,0)+' h':(C.traced?'-':'tracing...')],['Top wallets sharing a funder',C.traced?C.clustered:'tracing...'],['Top holders funded by dev',C.traced?C.byDev:'tracing...'],['Top 10 wallets younger than 1 day',C.traced?C.fresh:'tracing...']])}}
+setInterval(()=>{if(S.mint&&!S.evm)render()},2000);
+}
+</script></body></html>
